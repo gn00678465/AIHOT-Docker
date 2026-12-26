@@ -10,7 +10,6 @@ x-backend: &backend
     NODE_ENV: production
     DATABASE_URL: postgres://aihot:${POSTGRES_PASSWORD:-aihot}@db:5432/aihot
     AIHOT_DATA_DIR: /data
-    API_BASE_URL: http://api:3001
     INGEST_RATE_LIMIT: ${INGEST_RATE_LIMIT:-10}
     # 明確將 Portainer 匯入的密鑰直通給容器內部
     SESSION_SECRET: ${SESSION_SECRET}
@@ -45,15 +44,25 @@ services:
       timeout: 5s
       retries: 30
 
-  # 自動執行資料庫遷移與種子資料
   setup:
     <<: *backend
     container_name: aihot-setup
+    user: "0:0"
     restart: "no"
     volumes:
       - ${APP_DATA_DIR:-/mnt/user/appdata/aihot/data}:/data
       - ${INDUSTRY_DIR:-/mnt/user/appdata/aihot/industry}:/config
-    command: ["sh", "-c", "node scripts/migrate.ts && node scripts/sync-sources.mjs"]
+    command:
+      - sh
+      - -ec
+      - |
+        for dir in /config /data; do
+          if ! setpriv --reuid=node --regid=node --clear-groups test -w "$$dir"; then
+            chown node "$$dir"
+            chmod u+rwx "$$dir"
+          fi
+        done
+        exec setpriv --reuid=node --regid=node --clear-groups sh -ec 'node scripts/migrate.ts && node scripts/sync-sources.mjs'
 
   api:
     <<: *backend
@@ -62,7 +71,13 @@ services:
     environment:
       <<: *backend-env
       API_HOST: 0.0.0.0
-      API_PORT: "3001"
+      API_PORT: "3000"
+      SITE_URL: ${SITE_URL:-http://localhost:3000}
+      AIHOT_RELEASE: ${AIHOT_RELEASE:-}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+    ports:
+      - "${PORT:-3000}:3000"
     depends_on:
       setup:
         condition: service_completed_successfully
@@ -75,21 +90,3 @@ services:
     depends_on:
       setup:
         condition: service_completed_successfully
-
-  web:
-    <<: *app
-    container_name: aihot-web
-    command: ["node", "apps/web/server.ts"]
-    environment:
-      NODE_ENV: production
-      API_BASE_URL: http://api:3001
-      SITE_URL: ${SITE_URL:-http://localhost:3000}
-      TRUST_PROXY: ${TRUST_PROXY:-false}
-      AIHOT_RELEASE: ${AIHOT_RELEASE:-}
-      WEB_HOST: 0.0.0.0
-      WEB_PORT: "3000"
-    ports:
-      - "${PORT:-3000}:3000"
-    depends_on:
-      api:
-        condition: service_started

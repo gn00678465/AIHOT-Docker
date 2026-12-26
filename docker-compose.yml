@@ -31,6 +31,7 @@ x-backend: &backend
 
 services:
   db:
+    container_name: aihot-db
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
@@ -48,11 +49,13 @@ services:
   # 自動執行資料庫遷移與種子資料
   setup:
     <<: *backend
+    container_name: aihot-setup
     restart: "no"
     command: ["sh", "-c", "node scripts/migrate.ts && node scripts/seed.ts"]
 
   api:
     <<: *backend
+    container_name: aihot-api
     command: ["node", "apps/api/src/main.ts"]
     environment:
       <<: *backend-env
@@ -64,6 +67,7 @@ services:
 
   worker:
     <<: *backend
+    container_name: aihot-worker
     command: ["node", "apps/worker/src/main.ts"]
     stop_grace_period: 515s
     depends_on:
@@ -72,6 +76,7 @@ services:
 
   web:
     <<: *app
+    container_name: aihot-web
     command: ["node", "apps/web/server.ts"]
     environment:
       NODE_ENV: production

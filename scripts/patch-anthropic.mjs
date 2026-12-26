@@ -9,34 +9,8 @@ let raw = readFileSync(fullPath, "utf8");
 const isCrlf = raw.includes("\r\n");
 let content = raw.replace(/\r\n/g, "\n");
 
-if (content.includes("isAnthropic")) {
-  console.log("[Patch] Anthropic support already present, skipping.");
-  process.exit(0);
-}
-
-// 1. Target block for request and body (Notice: temperature is removed for Anthropic to prevent HTTP 400)
-const originalTarget = `  const { request, temperature, maxTokens, userText } = requestFor(opts, spec);
-  const timeoutMs = opts.timeoutMs ?? (circuit ? FAILOVER_TIMEOUT_MS : TIMEOUT_MS);
-  let permit: CircuitPermit;
-  const body: Record<string, unknown> = {
-    model: spec.model,
-    messages: [
-      // A prompt given as one user message (the title/summary prompts) has no system message.
-      ...(opts.system ? [{ role: "system", content: opts.system }] : []),
-      // Multimodal parts go through as parts; plain objects are sent as JSON text.
-      { role: "user", content: typeof opts.user === "string" || Array.isArray(opts.user) ? opts.user : userText },
-    ],
-    temperature,
-    max_tokens: maxTokens,
-    ...(spec.jsonMode && opts.json !== false ? { response_format: { type: "json_object" } } : {}),
-    ...(spec.extra ?? {}),
-  };`;
-
-const patchedTarget = `  const { request, temperature, maxTokens, userText } = requestFor(opts, spec);
-  const timeoutMs = opts.timeoutMs ?? (circuit ? FAILOVER_TIMEOUT_MS : TIMEOUT_MS);
-  let permit: CircuitPermit;
-
-  const isAnthropic = baseUrl.includes("anthropic.com") || process.env.LLM_PROVIDER === "anthropic";
+const originalTarget = "  const body: Record<string, unknown> = {";
+const patchedTarget = `  const isAnthropic = baseUrl.includes("anthropic.com") || process.env.LLM_PROVIDER === "anthropic";
   const url = isAnthropic
     ? (baseUrl.endsWith("/v1") ? \`\${baseUrl}/messages\` : \`\${baseUrl.replace(/\\/$/, "")}/v1/messages\`)
     : \`\${baseUrl.replace(/\\/$/, "")}/chat/completions\`;
@@ -49,36 +23,15 @@ const patchedTarget = `  const { request, temperature, maxTokens, userText } = r
     ? {
         model: spec.model,
         max_tokens: maxTokens,
-        ...(opts.system ? { system: opts.system } : {}),
-        messages: [{ role: "user", content: typeof opts.user === "string" ? opts.user : userText }],
+        ...(prompt.system ? { system: prompt.system } : {}),
+        messages: [{ role: "user", content: typeof prompt.content === "string" ? prompt.content : JSON.stringify(prompt.content) }],
         ...(spec.extra ?? {}),
       }
-    : {
-        model: spec.model,
-        messages: [
-          ...(opts.system ? [{ role: "system", content: opts.system }] : []),
-          { role: "user", content: typeof opts.user === "string" || Array.isArray(opts.user) ? opts.user : userText },
-        ],
-        temperature,
-        max_tokens: maxTokens,
-        ...(spec.jsonMode && opts.json !== false ? { response_format: { type: "json_object" } } : {}),
-        ...(spec.extra ?? {}),
-      };`;
+    : {`;
 
-// 2. Fetch call replacement
-const originalFetch = `        res = await fetch(\`\${baseUrl.replace(/\\/$/, "")}/chat/completions\`, {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: \`Bearer \${apiKey}\` },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(timeoutMs),
-        });`;
-
-const patchedFetch = `        res = await fetch(url, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(timeoutMs),
-        });`;
+const originalFetch = `res = await fetch(\`\${baseUrl.replace(/\\/$/, "")}/chat/completions\`, {`;
+const patchedFetch = "res = await fetch(url, {";
+const originalHeaders = `headers: { "content-type": "application/json", authorization: \`Bearer \${apiKey}\` },`;
 
 // 3. Normalize JSON response
 const originalJsonParse = `      let json: Record<string, unknown>;
@@ -116,13 +69,24 @@ const patchedJsonParse = `      let json: Record<string, unknown>;
         json = { unparsable: text.slice(0, 20000) };
       }`;
 
-if (!content.includes(originalTarget)) {
-  console.error("[Patch Error] Could not find original target block in llm.ts");
-  process.exit(1);
+const replacements = [
+  [originalTarget, patchedTarget],
+  [originalFetch, patchedFetch],
+  [originalHeaders, "headers,"],
+  [originalJsonParse, patchedJsonParse],
+];
+
+if (replacements.every(([, patched]) => content.includes(patched))) {
+  console.log("[Patch] Anthropic support already present, skipping.");
+  process.exit(0);
 }
-content = content.replace(originalTarget, patchedTarget);
-content = content.replace(originalFetch, patchedFetch);
-content = content.replace(originalJsonParse, patchedJsonParse);
+
+for (const [original, patched] of replacements) {
+  if (content.split(original).length !== 2) {
+    throw new Error(`Expected one match in llm.ts for: ${original.trim().split("\n")[0]}`);
+  }
+  content = content.replace(original, patched);
+}
 
 if (isCrlf) {
   content = content.replace(/\n/g, "\r\n");

@@ -33,6 +33,9 @@ jobs:
         run: |
           node builder/scripts/patch-traditional-chinese.mjs src
 
+      - name: Install source sync script
+        run: cp builder/scripts/sync-sources.mjs src/scripts/
+
       # 5. 登入 Docker Hub
       - name: Log in to Docker Hub
         uses: docker/login-action@v3

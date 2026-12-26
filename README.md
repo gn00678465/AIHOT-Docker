@@ -1,56 +1,47 @@
 # AIHOT-Docker
 
-自動追蹤官方上游 [KKKKhazix/AIHOT](https://github.com/KKKKhazix/AIHOT) 最新程式碼，透過 GitHub Actions 雲端自動編譯並推送到 Docker Hub，專供 **Unraid**、**Portainer** 或各類 Linux Docker 主機快速開箱部署。
+本專案每週從 [AIHOT](https://github.com/KKKKhazix/AIHOT) 的 main 分支建置 Linux amd64 映像，加入 Anthropic Messages API、繁體中文介面和外部信源同步。
 
-✨ **原生支援 Anthropic Messages API**：內建自動補丁機制，無需任何第三方 Gateway，直接以官方 API 直連 Claude 系列模型（Claude 3.5 Sonnet / Haiku）！
-✨ **完美支援 Portainer 外部路徑**：Compose 已全面改用外部絕對路徑讀取 `.env`，解決 Portainer Web 編輯器找不到檔案的痛點。
+## 在 Unraid 或 Portainer 部署
 
----
+1. 在 NAS 建立資料夾。映像內的 node 使用者（UID 1000）需要能寫入 industry 目錄。若已設定 NAS 權限，請沿用現有設定。
 
-## Portainer / Unraid 部署指南
-
-### 步驟 1：建立 NAS 資料夾與 .env 檔案
-在 Unraid / 伺服器終端機執行：
-```bash
-# 建立目錄
-mkdir -p /mnt/user/appdata/aihot/data
-mkdir -p /mnt/user/appdata/aihot/db
-
-# 下載或建立 .env 檔案至實體路徑
-cp .env.example /mnt/user/appdata/aihot/.env
+```sh
+mkdir -p /mnt/user/appdata/aihot/{data,db,industry}
+chown 1000:1000 /mnt/user/appdata/aihot/industry
 ```
-用編輯器修改 `/mnt/user/appdata/aihot/.env`：
-- `SITE_URL`：填寫您的實際訪問 IP 或網址（如 `http://192.168.1.100:3000`）。
-- `ADMIN_PASSWORD`：管理員登入密碼（至少 12 位）。
-- `LLM_BASE_URL`：`https://api.anthropic.com`
-- `LLM_API_KEY`：填入您的 `sk-ant-api03-...` 金鑰
-- `LLM_MODEL`：`claude-3-5-sonnet-20241022` 或 `claude-3-haiku-20240307`
-- `COLLECT_ENABLED=true` 與 `MODEL_CALLS_ENABLED=true`。
 
----
+2. 依 [.env.example](.env.example) 設定網站網址、模型、資料庫密碼和兩組獨立的隨機密鑰。使用既有資料庫時請沿用原密碼。
+3. 在 Portainer 的 **Stacks → Add stack → Web editor** 貼上 [docker-compose.yml](docker-compose.yml)，在 **Environment variables** 匯入設定檔，再按 **Deploy the stack**。使用 Compose CLI 時，把 .env 放在模板旁並執行 `docker compose up -d`。
+4. 開啟 `http://<NAS_IP>:3000`。目前上游已移除內建的 /admin 密碼登入頁。
 
-### 步驟 2：在 Portainer 中建立 Stack
+## 管理信源
 
-1. 打開 Portainer Web 介面 -> 進入 **Stacks** -> 點擊 **Add stack**。
-2. Name 填寫：`aihot`。
-3. Build method 選擇 **Web editor**。
-4. 直接將本倉庫的 [`docker-compose.yml`](docker-compose.yml) 內容複製貼上。
-5. 點擊最下方的 **Deploy the stack**！
+升級時請同時更新 Stack 模板並拉取最新映像。只有 setup 會掛載 `INDUSTRY_DIR` 到容器的 `/config`。預設檔案為 `/mnt/user/appdata/aihot/industry/sources.json`。
 
-> **說明**：Compose 預設已配置 `env_file: - /mnt/user/appdata/aihot/.env`，所有容器會自動讀取您 NAS 實體路徑中的設定檔，完全不需要在 Portainer 介面中重複貼上環境變數。
+**第一次升級建議先不要放入自訂檔案。** 找不到檔案時，setup 會匯出資料庫現有的信源設定。若沒有可匯出的信源，則採用映像內的預設清單。若已有檔案，setup 會直接套用整份清單。請先備份，並限制含有私密請求標頭的檔案權限。
 
----
+編輯檔案內的 `sources` 陣列。以下是單筆範例，請加在既有陣列中。只保留這一筆會停用其他受管理的信源。
 
-### 步驟 3：訪問服務
-啟動完成後，在瀏覽器打開：
-- 前台首頁：`http://<NAS_IP>:3000`
-- 管理後台：`http://<NAS_IP>:3000/admin`（輸入您的 `ADMIN_PASSWORD` 登入）
+```json
+{
+  "id": "example-rss",
+  "name": "範例信源",
+  "kind": "rss",
+  "config": { "feedUrl": "https://example.org/feed.xml" },
+  "interval_minutes": 60,
+  "enabled": true
+}
+```
 
----
+- 相同 id 會更新設定。省略選填欄位會套用預設值。修改 id 會建立新信源。
+- 移除項目或設定 `"enabled": false` 會停用信源，保留文章。用原 id 加回並啟用即可恢復。帶有 `ingest:auto-created` 標籤的自動匯入信源不會因缺席而停用。
+- 清單不能為空。若要全部停用，請逐筆設定 `"enabled": false`。格式錯誤、重複 id 或資料庫寫入失敗時，整批信源變更會回滾。
 
-## 維護與更新
+儲存後，在 Portainer 的 **Containers** 選擇已停止的 **aihot-setup**，按 **Start**，或在 Compose 目錄執行以下指令。
 
-- **日常修改設定（如更換 API Key）**：
-  直接修改 NAS 上的 `/mnt/user/appdata/aihot/.env`，然後在 Portainer 的 Containers 頁面將 `aihot-api` 和 `aihot-worker` 點擊 **Restart** 即可，1 秒生效！
-- **更新最新程式碼**：
-  在 Portainer 進入 `aihot` Stack 頁面，點擊 **Editor**，開啟 **Re-pull image and redeploy** 並點擊 **Update the stack** 即可自動升級至最新版本。
+```sh
+docker compose run --rm setup
+```
+
+查看 setup 日誌。`changed` 是新增或更新筆數，`paused` 是因清單移除而停用的筆數。同步成功後 setup 會正常結束。只有修改環境變數或更新映像時才需要重新部署 Stack。
